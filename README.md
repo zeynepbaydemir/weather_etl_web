@@ -2,6 +2,9 @@
 
 Seçili şehirler (**Antalya, İstanbul, Ankara, İzmir**) için **Open-Meteo API** üzerinden anlık hava durumu verilerini çeken (**Extract**), temizleyip yeni metrikler türeten (**Transform**) ve **UPSERT** mantığıyla güncel tutarak (**Load**) web arayüzünde sunan uçtan uca bir mini ETL projesidir.
 
+<img width="1787" height="966" alt="image" src="https://github.com/user-attachments/assets/f4c496c3-5f21-4359-b992-a0c403adde74" />
+
+
 ---
 
 ## Özellikler
