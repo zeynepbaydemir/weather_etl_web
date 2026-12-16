@@ -1,0 +1,20 @@
+# Sanal ortam (venv)
+venv/
+.venv/
+
+# Python önbellek dosyaları
+__pycache__/
+*.py[cod]
+
+# Yerel veritabanı ve çıktılar
+*.db
+*.sqlite3
+*.csv
+
+# Çevre değişkenleri (ileride API key eklersen güvende kalsın)
+.env
+
+# Editör / İşletim sistemi dosyaları
+.vscode/
+.idea/
+.DS_Store

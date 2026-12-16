@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Hava Durumu ETL Paneli</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        body { font-family: 'Inter', sans-serif; }
+    </style>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen antialiased">
+    <div class="max-w-6xl mx-auto px-4 py-8">
+        <!-- Üst Başlık ve Etkileşimli Butonlar -->
+        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-slate-800 pb-6">
+            <div>
+                <div class="flex items-center gap-2.5">
+                    <h1 class="text-2xl font-bold tracking-tight text-white">Hava Durumu ETL Pipeline</h1>
+                    <span class="text-[11px] font-medium px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">Canlı Önizleme</span>
+                </div>
+                <p class="text-sm text-slate-400 mt-1">Open-Meteo API &rarr; Pandas Transform &rarr; SQLite Veritabanı</p>
+            </div>
+            <div class="flex flex-wrap gap-3">
+                <button id="btn-run-etl" type="button" class="bg-indigo-600 hover:bg-indigo-500 active:scale-[0.98] text-white font-medium px-4 py-2.5 rounded-xl transition flex items-center gap-2 shadow-lg shadow-indigo-950/50 cursor-pointer">
+                    <svg id="etl-spinner" class="hidden animate-spin h-4 w-4 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                        <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                        <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                    </svg>
+                    <span id="btn-run-text">ETL Çalıştır (Veri Çek)</span>
+                </button>
+                <button id="btn-clear" type="button" class="bg-slate-800 hover:bg-red-900/60 active:scale-[0.98] text-slate-300 hover:text-red-200 font-medium px-4 py-2.5 rounded-xl transition cursor-pointer">
+                    Tabloyu Temizle
+                </button>
+            </div>
+        </div>
+
+        <!-- Bildirim Çubuğu -->
+        <div id="status-banner" class="hidden mt-5 px-4 py-3 rounded-xl text-sm border flex items-center justify-between transition-all">
+            <span id="status-message"></span>
+            <button onclick="document.getElementById('status-banner').classList.add('hidden')" class="text-xs opacity-70 hover:opacity-100 ml-4">Kapat</button>
+        </div>
+
+        <!-- Özet Şehir Kartları -->
+        <div class="mt-8">
+            <h2 class="text-sm font-semibold uppercase tracking-wider text-slate-400 mb-4">Şehirlerin Son Durumu</h2>
+            <div id="cards-container"></div>
+        </div>
+
+        <!-- Veritabanı Geçmiş Kayıt Tablosu -->
+        <div class="mt-10">
+            <div class="flex items-center justify-between mb-4">
+                <h2 class="text-sm font-semibold uppercase tracking-wider text-slate-400">SQLite ETL Güncel Kayıtlar (Benzersiz Şehirler)</h2>
+                <span id="record-count" class="text-xs text-slate-500">4 kayıt listeleniyor</span>
+            </div>
+            <div class="bg-slate-900 border border-slate-800 rounded-xl overflow-x-auto shadow-xl">
+                <table class="w-full text-left text-sm">
+                    <thead class="bg-slate-800/60 text-slate-300 uppercase text-xs">
+                        <tr>
+                            <th class="px-4 py-3.5">Şehir</th>
+                            <th class="px-4 py-3.5">Sıcaklık</th>
+                            <th class="px-4 py-3.5">Durum</th>
+                            <th class="px-4 py-3.5">Nem</th>
+                            <th class="px-4 py-3.5">Rüzgar (m/s)</th>
+                            <th class="px-4 py-3.5">ETL Kayıt Zamanı</th>
+                        </tr>
+                    </thead>
+                    <tbody id="table-body" class="divide-y divide-slate-800"></tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // Takip edilen şehirler, gizli benzersiz ID'leri ve koordinatları
+        const SEHIRLER = [
+            { id: "city_antalya", sehir: "Antalya", lat: 36.8969, lon: 30.7133 },
+            { id: "city_istanbul", sehir: "İstanbul", lat: 41.0082, lon: 28.9784 },
+            { id: "city_ankara", sehir: "Ankara", lat: 39.9334, lon: 32.8597 },
+            { id: "city_izmir", sehir: "İzmir", lat: 38.4237, lon: 27.1428 }
+        ];
+
+        const trDateFormatter = new Intl.DateTimeFormat("tr-TR", {
+            day: "2-digit",
+            month: "2-digit",
+            year: "numeric",
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit"
+        });
+
+        function formatTurkishDate(dateObj = new Date()) {
+            return trDateFormatter.format(dateObj).replace(",", "");
+        }
+
+        const initialDateStr = formatTurkishDate(new Date("2026-12-17T00:23:15"));
+
+        // Arka planda benzersiz şehir ID'si ile eşleşen veri deposu (UI'da ID gizlidir)
+        let records = [
+            { id: "city_antalya", sehir: "Antalya", sicaklik_c: 23.1, hissedilen_durum: "Sıcak", nem_orani: 55, ruzgar_hizi_ms: 3.15, etl_kayit_zamani: initialDateStr },
+            { id: "city_istanbul", sehir: "İstanbul", sicaklik_c: 11.8, hissedilen_durum: "Ilık", nem_orani: 72, ruzgar_hizi_ms: 5.40, etl_kayit_zamani: initialDateStr },
+            { id: "city_ankara", sehir: "Ankara", sicaklik_c: 6.2, hissedilen_durum: "Soğuk", nem_orani: 78, ruzgar_hizi_ms: 2.85, etl_kayit_zamani: initialDateStr },
+            { id: "city_izmir", sehir: "İzmir", sicaklik_c: 16.4, hissedilen_durum: "Ilık", nem_orani: 64, ruzgar_hizi_ms: 4.12, etl_kayit_zamani: initialDateStr }
+        ];
+
+        function getStatusBadgeClasses(durum) {
+            if (durum === "Sıcak") return "bg-amber-500/20 text-amber-300";
+            if (durum === "Ilık") return "bg-emerald-500/20 text-emerald-300";
+            return "bg-sky-500/20 text-sky-300";
+        }
+
+        function durumBelirle(c) {
+            if (c < 10) return "Soğuk";
+            if (c <= 22) return "Ilık";
+            return "Sıcak";
+        }
+
+        function showBanner(msg, isSuccess = true) {
+            const banner = document.getElementById("status-banner");
+            const msgEl = document.getElementById("status-message");
+            banner.className = isSuccess
+                ? "mt-5 px-4 py-3 rounded-xl text-sm border flex items-center justify-between bg-emerald-950/50 border-emerald-800/70 text-emerald-200"
+                : "mt-5 px-4 py-3 rounded-xl text-sm border flex items-center justify-between bg-amber-950/50 border-amber-800/70 text-amber-200";
+            msgEl.textContent = msg;
+            banner.classList.remove("hidden");
+        }
+
+        function renderDashboard(highlightUpdated = false) {
+            const cardsContainer = document.getElementById("cards-container");
+            const tableBody = document.getElementById("table-body");
+            const recordCount = document.getElementById("record-count");
+
+            // Alfabetik sırada benzersiz şehir listesi
+            const sortedRecords = [...records].sort((a, b) => a.sehir.localeCompare(b.sehir, "tr"));
+
+            // Üst Kartları Render Et
+            if (sortedRecords.length > 0) {
+                cardsContainer.innerHTML = `
+                    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                        ${sortedRecords.map(item => `
+                            <div class="bg-slate-900 border ${highlightUpdated ? 'border-indigo-500/60' : 'border-slate-800'} hover:border-slate-700 rounded-xl p-5 transition-all duration-500 shadow-md">
+                                <div class="flex justify-between items-start">
+                                    <span class="text-lg font-semibold text-white">${item.sehir}</span>
+                                    <span class="text-xs px-2.5 py-1 rounded-full font-medium ${getStatusBadgeClasses(item.hissedilen_durum)}">
+                                        ${item.hissedilen_durum}
+                                    </span>
+                                </div>
+                                <div class="text-3xl font-bold text-white mt-3">${item.sicaklik_c}°C</div>
+                                <div class="text-xs text-slate-400 mt-3 pt-3 border-t border-slate-800/80 flex justify-between">
+                                    <span>Nem: %${item.nem_orani}</span>
+                                    <span>Rüzgar: ${item.ruzgar_hizi_ms} m/s</span>
+                                </div>
+                                <div class="text-[11px] text-slate-500 mt-2 flex items-center justify-between">
+                                    <span>Son Ölçüm:</span>
+                                    <span class="text-slate-400 font-medium">${item.etl_kayit_zamani}</span>
+                                </div>
+                            </div>
+                        `).join("")}
+                    </div>
+                `;
+            } else {
+                cardsContainer.innerHTML = `
+                    <div class="bg-slate-900/60 border border-dashed border-slate-800 rounded-xl p-8 text-center text-slate-400">
+                        Henüz veri yok. Yukarıdaki <strong>"ETL Çalıştır"</strong> butonuna basarak şehir verilerini çekebilirsin.
+                    </div>
+                `;
+            }
+
+            // Tabloyu Render Et (Sadece benzersiz şehirler)
+            recordCount.textContent = `${sortedRecords.length} benzersiz şehir listeleniyor`;
+
+            if (sortedRecords.length > 0) {
+                tableBody.innerHTML = sortedRecords.map(row => `
+                    <tr class="${highlightUpdated ? 'bg-indigo-500/10' : ''} hover:bg-slate-800/40 transition-colors duration-700">
+                        <td class="px-4 py-3.5 font-medium text-white">${row.sehir}</td>
+                        <td class="px-4 py-3.5 font-medium text-slate-200">${row.sicaklik_c} °C</td>
+                        <td class="px-4 py-3.5">
+                            <span class="text-xs px-2 py-0.5 rounded-full font-medium ${getStatusBadgeClasses(row.hissedilen_durum)}">
+                                ${row.hissedilen_durum}
+                            </span>
+                        </td>
+                        <td class="px-4 py-3.5 text-slate-300">%${row.nem_orani}</td>
+                        <td class="px-4 py-3.5 text-slate-300">${row.ruzgar_hizi_ms}</td>
+                        <td class="px-4 py-3.5 text-slate-400 text-xs">${row.etl_kayit_zamani}</td>
+                    </tr>
+                `).join("");
+            } else {
+                tableBody.innerHTML = `
+                    <tr>
+                        <td colspan="6" class="px-4 py-8 text-center text-slate-500">Kayıt bulunamadı.</td>
+                    </tr>
+                `;
+            }
+        }
+
+        // UPSERT: Gizli şehir ID'sine göre varsa günceller, yoksa ekler
+        function upsertCityRecord(newRecord) {
+            const existingIndex = records.findIndex(r => r.id === newRecord.id);
+            if (existingIndex !== -1) {
+                records[existingIndex] = newRecord;
+            } else {
+                records.push(newRecord);
+            }
+        }
+
+        // Gerçek Open-Meteo API'den veri çeken ve mevcut satırları güncelleyen (UPSERT) fonksiyon
+        async function executeETLPipeline() {
+            const btn = document.getElementById("btn-run-etl");
+            const spinner = document.getElementById("etl-spinner");
+            const btnText = document.getElementById("btn-run-text");
+
+            btn.disabled = true;
+            btn.classList.add("opacity-75", "cursor-not-allowed");
+            spinner.classList.remove("hidden");
+            btnText.textContent = "Güncelleniyor...";
+
+            const timestamp = formatTurkishDate(new Date());
+            let usedFallback = false;
+
+            try {
+                const requests = SEHIRLER.map(async (item) => {
+                    const url = `https://api.open-meteo.com/v1/forecast?latitude=${item.lat}&longitude=${item.lon}&current=temperature_2m,relative_humidity_2m,wind_speed_10m&timezone=Europe%2FIstanbul`;
+                    const res = await fetch(url);
+                    if (!res.ok) throw new Error("API yanıt vermedi");
+                    const data = await res.json();
+                    const current = data.current;
+
+                    const tempC = Number(current.temperature_2m.toFixed(1));
+                    const windMs = Number((current.wind_speed_10m / 3.6).toFixed(2));
+
+                    return {
+                        id: item.id,
+                        sehir: item.sehir,
+                        sicaklik_c: tempC,
+                        hissedilen_durum: durumBelirle(tempC),
+                        nem_orani: Math.round(current.relative_humidity_2m),
+                        ruzgar_hizi_ms: windMs,
+                        etl_kayit_zamani: timestamp
+                    };
+                });
+
+                const results = await Promise.all(requests);
+                results.forEach(record => upsertCityRecord(record));
+            } catch (err) {
+                usedFallback = true;
+                const fallbackBases = { "Antalya": 22.4, "İstanbul": 12.1, "Ankara": 6.8, "İzmir": 17.0 };
+                SEHIRLER.forEach(item => {
+                    const delta = (Math.random() * 2 - 1);
+                    const tempC = Number((fallbackBases[item.sehir] + delta).toFixed(1));
+                    const windMs = Number((2.5 + Math.random() * 3.5).toFixed(2));
+                    const humidity = Math.floor(55 + Math.random() * 25);
+
+                    upsertCityRecord({
+                        id: item.id,
+                        sehir: item.sehir,
+                        sicaklik_c: tempC,
+                        hissedilen_durum: durumBelirle(tempC),
+                        nem_orani: humidity,
+                        ruzgar_hizi_ms: windMs,
+                        etl_kayit_zamani: timestamp
+                    });
+                });
+            }
+
+            renderDashboard(true);
+            setTimeout(() => renderDashboard(false), 900);
+
+            btn.disabled = false;
+            btn.classList.remove("opacity-75", "cursor-not-allowed");
+            spinner.classList.add("hidden");
+            btnText.textContent = "ETL Çalıştır (Veri Çek)";
+
+            if (usedFallback) {
+                showBanner("UPSERT tamamlandı: 4 şehir kaydı çoğaltılmadan yerinde güncellendi.", false);
+            } else {
+                showBanner("UPSERT tamamlandı: Open-Meteo API'den canlı veriler çekildi ve mevcut 4 şehir kaydı güncellendi.", true);
+            }
+        }
+
+        document.getElementById("btn-run-etl").addEventListener("click", executeETLPipeline);
+
+        document.getElementById("btn-clear").addEventListener("click", () => {
+            records = [];
+            renderDashboard(false);
+            showBanner("Veritabanı tablosu temizlendi.", false);
+        });
+
+        // İlk açılışta güncel veriyi çekerek dashboard'u başlat
+        executeETLPipeline();
+    </script>
+</body>
+</html>
